@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>FNF Chart Profissional Total</title>
+<style>
+body { font-family: Arial; background:#111; color:#eee; text-align:center; }
+canvas { background:#222; display:block; margin:20px auto; border:2px solid #444; cursor:pointer; }
+input, button { margin:5px 0; padding:10px; width:100%; }
+textarea { width:100%; height:200px; margin-top:10px; background:#222; color:#0f0; font-family:monospace; padding:10px; }
+#hitLine { width: 600px; height: 2px; background: #fff; margin:0 auto; }
+</style>
+</head>
+<body>
+<h2>FNF Chart Profissional Total</h2>
+
+<label>Áudio do Player (BF):</label>
+<input type="file" id="playerAudio" accept="audio/*">
+<label>Áudio do Oponente (OPP):</label>
+<input type="file" id="opponentAudio" accept="audio/*">
+<label>BPM:</label>
+<input type="number" id="bpm" value="120">
+<label>Velocidade Scroll:</label>
+<input type="number" id="scrollSpeed" value="0.15" step="0.01">
+<div>
+    <button onclick="gerarChart()">Gerar Chart Profissional</button>
+</div>
+
+<div id="hitLine"></div>
+<canvas id="chartCanvas" width="600" height="400"></canvas>
+<textarea id="chartOutput" readonly placeholder="JSON do chart aparecerá aqui..."></textarea>
+
+<script>
+const canvas=document.getElementById("chartCanvas");
+const ctx=canvas.getContext("2d");
+let chartNotes=[], audioCtx, animationId, bpm=120, scrollSpeed=0.15;
+const arrowSymbols=["⬅","⬇","⬆","➡","⬅","⬇","⬆","➡"];
+let selectedNote=null;
+
+async function gerarChart(){
+    const playerFile=document.getElementById("playerAudio").files[0];
+    const opponentFile=document.getElementById("opponentAudio").files[0];
+    bpm=parseFloat(document.getElementById("bpm").value)||120;
+    scrollSpeed=parseFloat(document.getElementById("scrollSpeed").value)||0.15;
+
+    if(!playerFile||!opponentFile){ alert("Selecione ambos os áudios!"); return; }
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    chartNotes=[];
+
+    async function processFFT(file,playerType){
+        const arrayBuffer=await file.arrayBuffer();
+        const buffer=await audioCtx.decodeAudioData(arrayBuffer);
+        const data=buffer.getChannelData(0);
+        const fftSize=2048;
+        const notes=[];
+        const threshold=0.03; // sensibilidade
+
+        for(let i=0;i<data.length;i+=fftSize){
+            let sum=0;
+            for(let j=0;j<fftSize&&(i+j)<data.length;j++) sum+=Math.abs(data[i+j]);
+            const avg=sum/fftSize;
+            if(avg>threshold){
+                const time=(i/buffer.sampleRate)*1000;
+                // Detecção de frequência simples
+                let pitchSum=0;
+                for(let j=0;j<fftSize&&(i+j)<data.length;j++) pitchSum+=data[i+j];
+                const pitch=pitchSum/fftSize;
+                let lane=0;
+                if(pitch<-0.15) lane=0;
+                else if(pitch<0) lane=1;
+                else if(pitch<0.15) lane=2;
+                else lane=3;
+                if(playerType==="OPP") lane+=4;
+                notes.push({time:time,lane:lane,player:playerType});
+            }
+        }
+        return notes;
+    }
+
+    const playerNotes=await processFFT(playerFile,"BF");
+    const opponentNotes=await processFFT(opponentFile,"OPP");
+    chartNotes=[...playerNotes,...opponentNotes].sort((a,b)=>a.time-b.time);
+
+    // Divisão em seções de 4 beats
+    const beatMs=60000/bpm;
+    const sections=[];
+    let section={sectionBeats:4,sectionNotes:[],mustHitSection:true};
+    let currentBeatStart=0;
+    for(let n of chartNotes){
+        const beatIndex=Math.floor(n.time/beatMs);
+        if(beatIndex>=currentBeatStart+4){
+            sections.push(section);
+            section={sectionBeats:4,sectionNotes:[],mustHitSection:n.player==="BF"};
+            currentBeatStart=beatIndex;
+        }
+        section.sectionNotes.push([n.time,n.lane,0]);
+    }
+    if(section.sectionNotes.length>0) sections.push(section);
+    const chartJSON={player1:"bf",gfVersion:"default",needsVoices:true,notes:sections};
+    document.getElementById("chartOutput").value=JSON.stringify(chartJSON,null,4);
+    visualizarChart();
+}
+
+// Visualização animada + editor
+function visualizarChart(){
+    cancelAnimationFrame(animationId);
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    const startTime=performance.now();
+    const hitY=canvas.height-100;
+
+    function animate(time){
+        const elapsed=time-startTime;
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+
+        // Linha de hit
+        ctx.fillStyle="#fff";
+        ctx.fillRect(0,hitY,canvas.width,4);
+
+        for(let n of chartNotes){
+            const x=n.lane*75+50;
+            const y=canvas.height-((elapsed*scrollSpeed)-n.time*scrollSpeed);
+            if(y>0 && y<canvas.height){
+                ctx.fillStyle=n.player==="BF"?"#0f0":"#f00";
+                ctx.font="30px sans-serif";
+                ctx.fillText(arrowSymbols[n.lane],x,y);
+                if(selectedNote===n){
+                    ctx.strokeStyle="#ff0";
+                    ctx.lineWidth=3;
+                    ctx.strokeRect(x-15,y-25,30,30);
+                }
+            }
+        }
+        animationId=requestAnimationFrame(animate);
+    }
+    animationId=requestAnimationFrame(animate);
+}
+
+// Editor visual interativo
+canvas.addEventListener("mousedown",(e)=>{
+    const rect=canvas.getBoundingClientRect();
+    const mx=e.clientX-rect.left;
+    const my=e.clientY-rect.top;
+    selectedNote=null;
+    for(let n of chartNotes){
+        const x=n.lane*75+50;
+        const y=canvas.height-((performance.now()*scrollSpeed)-n.time*scrollSpeed);
+        if(mx>x-15 && mx<x+15 && my>y-25 && my<y+25){
+            selectedNote=n;
+            break;
+        }
+    }
+});
+canvas.addEventListener("mousemove",(e)=>{
+    if(selectedNote){
+        const rect=canvas.getBoundingClientRect();
+        const my=e.clientY-rect.top;
+        selectedNote.time=(canvas.height-my)/scrollSpeed;
+        visualizarChart();
+    }
+});
+canvas.addEventListener("mouseup",()=>{selectedNote=null});
+
+// Adicionar nota clicando com Shift
+canvas.addEventListener("click",(e)=>{
+    if(!e.shiftKey) return;
+    const rect=canvas.getBoundingClientRect();
+    const mx=e.clientX-rect.left;
+    const my=e.clientY-rect.top;
+    const lane=Math.floor((mx-50)/75);
+    const time=(canvas.height-my)/scrollSpeed;
+    const player=lane<4?"BF":"OPP";
+    chartNotes.push({time:time,lane:lane,player:player});
+    chartNotes.sort((a,b)=>a.time-b.time);
+    visualizarChart();
+});
+
+// Teste interativo via teclado
+window.addEventListener("keydown",(e)=>{
+    const keyMap={"ArrowLeft":0,"ArrowDown":1,"ArrowUp":2,"ArrowRight":3};
+    if(keyMap[e.key]!==undefined){
+        console.log("Tecla pressionada:",e.key);
+    }
+});
+</script>
+</body>
+</html>
